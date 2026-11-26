@@ -1,0 +1,173 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Real-Time Vehicle Analytics Dashboard</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+</head>
+<body class="bg-slate-950 text-slate-100 min-h-screen p-6">
+  <div class="max-w-7xl mx-auto space-y-6">
+    <div class="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 pb-4">
+      <div>
+        <h1 class="text-2xl font-bold tracking-tight">Real-Time Vehicle Analytics</h1>
+        <p class="text-sm text-slate-400">Live RTSP + YOLOv8 + PostgreSQL + FastAPI Telemetry</p>
+      </div>
+      <div class="flex items-center gap-3 text-sm">
+        <span id="status-badge" class="px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+          ● Live (2s)
+        </span>
+        <span id="last-updated" class="text-slate-400">Updating...</span>
+      </div>
+    </div>
+
+    <!-- KPI Cards -->
+    <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs uppercase text-slate-400">Total Vehicles Crossed</div>
+        <div id="total-vehicles" class="text-3xl font-bold mt-1 text-sky-400">0</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs uppercase text-slate-400">Top Vehicle Type</div>
+        <div id="top-type" class="text-2xl font-semibold mt-1 capitalize">-</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs uppercase text-slate-400">Dominant Color</div>
+        <div id="top-color" class="text-2xl font-semibold mt-1 capitalize">-</div>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <div class="text-xs uppercase text-slate-400">Primary Direction</div>
+        <div id="top-direction" class="text-2xl font-semibold mt-1 uppercase">-</div>
+      </div>
+    </div>
+
+    <!-- Charts -->
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-sm font-semibold text-slate-300 mb-3">By Vehicle Type</h2>
+        <canvas id="typeChart" height="180"></canvas>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-sm font-semibold text-slate-300 mb-3">By Color</h2>
+        <canvas id="colorChart" height="180"></canvas>
+      </div>
+      <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+        <h2 class="text-sm font-semibold text-slate-300 mb-3">By Direction</h2>
+        <canvas id="directionChart" height="180"></canvas>
+      </div>
+    </div>
+
+    <!-- Recent Events Table -->
+    <div class="bg-slate-900 border border-slate-800 rounded-xl p-4">
+      <div class="flex items-center justify-between mb-3">
+        <h2 class="text-base font-semibold text-slate-200">Recent Vehicle Crossing Events</h2>
+        <span id="event-count-label" class="text-xs text-slate-400">Latest 20</span>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="w-full text-left text-sm">
+          <thead class="text-xs uppercase text-slate-400 border-b border-slate-800">
+            <tr>
+              <th class="py-2 px-3">ID</th>
+              <th class="py-2 px-3">Vehicle ID</th>
+              <th class="py-2 px-3">Type</th>
+              <th class="py-2 px-3">Color</th>
+              <th class="py-2 px-3">Direction</th>
+              <th class="py-2 px-3">Crossed At</th>
+            </tr>
+          </thead>
+          <tbody id="events-tbody" class="divide-y divide-slate-800/70"></tbody>
+        </table>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const API_BASE = "http://localhost:8000";
+    let typeChart, colorChart, directionChart;
+
+    function createBarChart(ctx, label, colorHex) {
+      return new Chart(ctx, {
+        type: "bar",
+        data: {
+          labels: [],
+          datasets: [{
+            label,
+            data: [],
+            backgroundColor: colorHex,
+            borderRadius: 6,
+          }]
+        },
+        options: {
+          responsive: true,
+          plugins: { legend: { display: false } },
+          scales: {
+            x: { ticks: { color: "#94a3b8" }, grid: { display: false } },
+            y: { ticks: { color: "#94a3b8", precision: 0 }, grid: { color: "#1e293b" } }
+          }
+        }
+      });
+    }
+
+    function initCharts() {
+      typeChart = createBarChart(document.getElementById("typeChart"), "Vehicles", "#38bdf8");
+      colorChart = createBarChart(document.getElementById("colorChart"), "Vehicles", "#a78bfa");
+      directionChart = createBarChart(document.getElementById("directionChart"), "Vehicles", "#34d399");
+    }
+
+    function updateChart(chart, rows, keyField) {
+      chart.data.labels = rows.map(r => r[keyField]);
+      chart.data.datasets[0].data = rows.map(r => r.count);
+      chart.update();
+    }
+
+    async function refreshDashboard() {
+      try {
+        const [statsRes, eventsRes] = await Promise.all([
+          fetch(`${API_BASE}/stats`),
+          fetch(`${API_BASE}/events?limit=20`)
+        ]);
+        if (!statsRes.ok || !eventsRes.ok) throw new Error("API error");
+
+        const stats = await statsRes.json();
+        const eventsData = await eventsRes.json();
+
+        document.getElementById("total-vehicles").textContent = stats.total_vehicles ?? 0;
+        document.getElementById("top-type").textContent = stats.by_type?.[0]?.vehicle_type ?? "-";
+        document.getElementById("top-color").textContent = stats.by_color?.[0]?.color ?? "-";
+        document.getElementById("top-direction").textContent = stats.by_direction?.[0]?.direction ?? "-";
+
+        updateChart(typeChart, stats.by_type || [], "vehicle_type");
+        updateChart(colorChart, stats.by_color || [], "color");
+        updateChart(directionChart, stats.by_direction || [], "direction");
+
+        const tbody = document.getElementById("events-tbody");
+        tbody.innerHTML = (eventsData.events || []).map(ev => `
+          <tr class="hover:bg-slate-800/40">
+            <td class="py-2 px-3 text-slate-400">${ev.id}</td>
+            <td class="py-2 px-3 font-medium text-sky-300">${ev.vehicle_id}</td>
+            <td class="py-2 px-3 capitalize">${ev.vehicle_type}</td>
+            <td class="py-2 px-3 capitalize">${ev.color}</td>
+            <td class="py-2 px-3 uppercase text-emerald-300">${ev.direction}</td>
+            <td class="py-2 px-3 text-slate-400">${new Date(ev.crossed_at).toLocaleString()}</td>
+          </tr>
+        `).join("");
+
+        document.getElementById("status-badge").textContent = "● Live (2s)";
+        document.getElementById("status-badge").className =
+          "px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-300 border border-emerald-500/40";
+        document.getElementById("last-updated").textContent =
+          "Updated: " + new Date().toLocaleTimeString();
+      } catch (err) {
+        document.getElementById("status-badge").textContent = "● API Disconnected";
+        document.getElementById("status-badge").className =
+          "px-3 py-1 rounded-full bg-rose-500/20 text-rose-300 border border-rose-500/40";
+      }
+    }
+
+    initCharts();
+    refreshDashboard();
+    setInterval(refreshDashboard, 2000);
+  </script>
+</body>
+</html>
